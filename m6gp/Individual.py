@@ -34,7 +34,8 @@ class Individual:
 	testPredictions = None
 	fitnesses = None
 	fitness = None
-	numberOfDominatedSolutions: int = -1
+	rank: int = None              # NSGA-II front index (0 = non-dominated)
+	crowdingDistance: float = 0
 
 	model = None
 
@@ -45,23 +46,18 @@ class Individual:
 		self.model_class = model_class
 		self.fitnesses = fitnesses
 
-	def create(self,rng, n_dims=1):
+	def create(self,rng, n_dims=1, depth=None):
+		'''
+		Creates "n_dims" random trees of at most "depth" levels (default: max_depth).
+		'''
 		self.dimensions = []
 		for i in range(n_dims):
 			n = Node()
-			n.create(rng, self.operators, self.terminals, self.max_depth, full=True)
+			n.create(rng, self.operators, self.terminals, depth or self.max_depth, full=True)
 			self.dimensions.append(n)
 		
 	def copy(self, dim):
 		self.dimensions = dim
-
-
-
-	def __gt__(self, other):
-		return self.numberOfDominatedSolutions >  other.numberOfDominatedSolutions
-
-	def __ge__(self, other):
-		return self.numberOfDominatedSolutions >= other.numberOfDominatedSolutions
 
 
 
@@ -89,23 +85,6 @@ class Individual:
 			self.model = self.createModel()
 			self.model.fit(self.convert(self.training_X), self.training_Y)
 		return self.model
-
-	def getNumberOfDominatedSolutions(self, population):
-		if self.numberOfDominatedSolutions == -1:
-			count = 0 
-			for other in population:
-				dominates = True
-				i = 0
-				while i < len(self.fitnesses) and dominates:
-					if self.fitness[i] <= other.fitness[i]:
-						dominates = False
-					i+=1
-				if dominates:
-					count += 1
-			self.numberOfDominatedSolutions = count
-		return self.numberOfDominatedSolutions
-
-
 
 	def getSize(self):
 		'''
@@ -364,7 +343,7 @@ class Individual:
 			ind2.copy(dup2)
 			ind2.fit(self.training_X, self.training_Y)
 
-			if ind2 >= ind:
+			if ind2.getFitnesses()[0] >= ind.getFitnesses()[0]:
 				ind = ind2
 				dup = dup2
 				i-=1

@@ -1,5 +1,5 @@
 from .Individual import Individual
-from .GeneticOperators import splitIntoFrontiers, getParetoFrontier, getOffspring, discardIndividualWithInvalidSize
+from .GeneticOperators import nonDominatedSort, setCrowdingDistance, getOffspring, discardIndividualWithInvalidSize
 import multiprocessing as mp
 import time
 import matplotlib.pyplot as plt
@@ -216,7 +216,7 @@ class M6GP:
 
 		while len(self.population) < self.population_size:
 			ind = Individual(self.operators, self.terminals, self.max_depth, self.model_class, self.fitnesses)
-			ind.create(self.rng, n_dims = self.dim_min)
+			ind.create(self.rng, n_dims = self.dim_min, depth = self.max_initial_depth)
 			self.population.append(ind)
 
 		self.bestIndividual = self.population[0]
@@ -329,43 +329,23 @@ class M6GP:
 		for ind in self.population:
 			if ind.fitness[0] > self.bestIndividual.fitness[0]:
 				self.bestIndividual = ind
-		if self.population[0] > self.bestIndividual:
-			self.bestIndividual = self.population[0]
-			#self.bestIndividual.fit(self.Tr_x, self.Tr_y)
-			#self.bestIndividual.prun(min_dim = self.dim_min)
 
 
-		#print("  >> Calculating number of dominated solutions...")
-		[ind.getNumberOfDominatedSolutions(self.population) for ind in self.population]
-
-
-		#print("  >> Calculating crownding distance...")
-		frontiers = splitIntoFrontiers(self.population)
+		#print("  >> NSGA-II: non-dominated sorting and crowding distance...")
+		frontiers = nonDominatedSort(self.population)
 		for f in frontiers:
-			for ind in f:
-				ind.crowdingDistance = 0
-			for objective in range(len(f[0].fitnesses)):
-				f.sort(key= lambda x:x.fitness[objective], reverse=True)
-				fmin = f[-1].fitness[objective]
-				fmax = f[0].fitness[objective]
-				if fmax-fmin>0.00001: # if this fitness is not constant
-					f[0].crowdingDistance  = 99999
-					f[-1].crowdingDistance = 99999
-					for i in range(2, len(f)-1):
-						f[i].crowdingDistance += \
-							(f[i+1].fitness[objective]-f[i-1].fitness[objective])/(fmax-fmin)
+			setCrowdingDistance(f)
 
-
-		#print("  >> Sorting population using the number of dominated solutions...")
-		self.population.sort(reverse=True)
+		# Crowded-comparison order: lower rank first, then larger crowding distance
+		self.population.sort(key=lambda ind: (ind.rank, -ind.crowdingDistance))
 
 
 		#print("  >> Generating Next Generation...")
-		self.elite = getParetoFrontier(self.population)
+		self.elite = frontiers[0]
 		newPopulation = []
 
 		while len(newPopulation) < self.population_size:
-			offspring = getOffspring(self.rng, self.population, self.tournament_size, self.dim_max)
+			offspring = getOffspring(self.rng, self.population, self.tournament_size, self.dim_max, self.max_initial_depth)
 			offspring = discardIndividualWithInvalidSize(offspring, self.dim_min, self.dim_max, self.max_depth)
 			newPopulation.extend(offspring)
 		self.old_population = self.population
