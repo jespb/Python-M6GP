@@ -8,6 +8,8 @@ import matplotlib.pyplot as plt
 from .MahalanobisDistanceClassifier import MahalanobisDistanceClassifier
 
 from random import Random
+import numpy as np
+from sklearn.metrics import accuracy_score, f1_score, mean_squared_error
 from copy import deepcopy
 
 # 
@@ -80,7 +82,8 @@ class M6GP:
 	def __init__(self, operators=[("+",2),("-",2),("*",2),("/",2)], max_initial_depth = 6, 
 		population_size = 500, max_generation = 100, max_depth = 17, tournament_size = 5,
 		dim_min = 1, dim_max = 9999, threads=1, random_state = 42, verbose = True, 
-		model_class=None, fitnesses=["Accuracy","Size"]):
+		model_class=None, fitnesses=["Accuracy","Size"],
+		init_dims="fixed", probe_dims=None, probe_size=10, probe_samples=2000, probe_tol=0.05):
 
 		self.operators = operators
 
@@ -107,6 +110,16 @@ class M6GP:
 		self.fitnesses = fitnesses
 
 		self.verbose = verbose
+
+		# Number of trees in the initial individuals: "fixed" (dim_min, original), "ramped", "adaptive"
+		if init_dims not in ("fixed", "ramped", "adaptive"):
+			raise ValueError("init_dims must be 'fixed', 'ramped' or 'adaptive'")
+		self.init_dims = init_dims
+		self.probe_dims = probe_dims
+		self.probe_size = probe_size
+		self.probe_samples = probe_samples
+		self.probe_tol = probe_tol
+		self.dimensionProbe = None
 
 
 
@@ -202,6 +215,7 @@ class M6GP:
 			print("    > Wrapped Model:      "+self.model_class.__class__.__name__)
 			print("    > Fitnesses:          "+" - ".join(self.fitnesses))
 			print("    > Threads:            "+str(self.threads))
+			print("    > Initial Dimensions: "+self.init_dims)
 			print()
 
 		self.Tr_x = Tr_x
@@ -214,9 +228,10 @@ class M6GP:
 		self.elite = []
 		self.population = []
 
+		n_dims = self.initialDimensions()
 		while len(self.population) < self.population_size:
 			ind = Individual(self.operators, self.terminals, self.max_depth, self.model_class, self.fitnesses)
-			ind.create(self.rng, n_dims = self.dim_min, depth = self.max_initial_depth)
+			ind.create(self.rng, n_dims = n_dims(), depth = self.max_initial_depth)
 			self.population.append(ind)
 
 		self.bestIndividual = self.population[0]
@@ -281,6 +296,80 @@ class M6GP:
 
 		# prun the final individual
 		#self.getBestIndividual().prun(min_dim = self.dim_min, simp=True)
+
+
+
+
+	def initialDimensions(self):
+		'''
+		Returns a function that gives the number of trees of each initial individual.
+		- fixed:    dim_min trees (original M6GP behaviour; does not use the RNG).
+		- ramped:   uniform in [dim_min, largest probe size].
+		- adaptive: random individuals with k = dim_min, 2*dim_min, 4*dim_min, ... trees are
+		            scored on a held-out half of a training subsample; k* is the smallest k whose
+		            best score is within probe_tol of the best over all k (as a fraction of the
+		            score range); initial sizes are uniform in [k*/2, 2k*].
+		'''
+		if self.init_dims == "fixed":
+			return lambda: self.dim_min
+
+		grid = self.probe_dims
+		if grid is None:
+			grid, k = [], self.dim_min
+			while k <= min(self.dim_max, 64):
+				grid.append(k)
+				k *= 2
+
+		if self.init_dims == "ramped":
+			return lambda: self.rng.randint(self.dim_min, grid[-1])
+
+		# Held-out probe: training-set fitness would favour more trees by construction
+		idx = list(range(len(self.Tr_x)))
+		self.rng.shuffle(idx)
+		idx = idx[:self.probe_samples]
+		half = len(idx)//2
+		X = self.Tr_x.iloc[idx]
+		Y = self.Tr_y.iloc[idx] if hasattr(self.Tr_y, "iloc") else np.asarray(self.Tr_y)[idx]
+		X1, Y1, X2, Y2 = X.iloc[:half], Y[:half], X.iloc[half:], Y[half:]
+
+		scores = []
+		for k in grid:
+			best = None
+			for _ in range(self.probe_size):
+				ind = Individual(self.operators, self.terminals, self.max_depth, self.model_class, self.fitnesses)
+				ind.create(self.rng, n_dims = k, depth = self.max_initial_depth)
+				score = self.probeScore(ind, X1, Y1, X2, Y2)
+				best = score if best is None else max(best, score)
+			scores.append(best)
+
+		lo, hi = min(scores), max(scores)
+		k_star = next(k for k, sc in zip(grid, scores) if sc >= hi - self.probe_tol*(hi-lo))
+		a, b = max(self.dim_min, (k_star+1)//2), min(self.dim_max, 2*k_star)
+
+		self.dimensionProbe = {"grid": grid, "scores": scores, "k": k_star, "range": (a, b),
+			"evaluations": len(grid)*self.probe_size, "samples": len(idx)}
+		if self.verbose:
+			print("  > Dimension probe: k*=%d, initial dimensions in [%d, %d]" % (k_star, a, b))
+			for k, sc in zip(grid, scores):
+				print("    > %3d trees: %.4f" % (k, sc))
+			print()
+
+		return lambda: self.rng.randint(a, b)
+
+
+	def probeScore(self, ind, X1, Y1, X2, Y2):
+		'''
+		Fits the wrapped model on the individual's features of (X1, Y1) and scores it on (X2, Y2),
+		using the metric of the first fitness (MSE, WAF, otherwise accuracy). Higher is better.
+		'''
+		model = ind.createModel()
+		model.fit(ind.convert(X1), Y1)
+		pred = model.predict(ind.convert(X2))
+		if self.fitnesses[0] == "MSE":
+			return -mean_squared_error(Y2, pred)
+		if self.fitnesses[0] == "WAF":
+			return f1_score(Y2, pred, average="weighted")
+		return accuracy_score(Y2, pred)
 
 
 
